@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -26,7 +26,7 @@ public sealed class LedgerReport
 }
 public static class MonthlyLedger
 {
-    public const string Rule = "按当前薪资、作息和已登记记录估算，非历史工资流水；已计入截至所选月份统计时点的后续补抵。日合计含未用加班，挂件月累计沿用正常工资封顶；金额显示可有舍入尾差。";
+    public const string Rule = "按当前薪资、所选月份作息与已登记记录估算，非历史工资流水；已计入截至所选月份统计时点的后续补抵。日合计含未用加班，挂件月累计沿用正常工资封顶；金额显示可有舍入尾差。";
     public static LedgerReport Build(Settings source, DateTime month, DateTime now)
     {
         DateTime start = new DateTime(month.Year, month.Month, 1), end = start.AddMonths(1).AddTicks(-1);

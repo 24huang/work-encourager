@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -46,9 +46,10 @@ public static class AbsenceClock
         List<Block> result = new List<Block>();
         for (DateTime day = entry.From.Date; day <= entry.Until.Date; day = day.AddDays(1))
         {
-            if (!WorkClock.IsWorkingDay(s, day)) continue;
-            DateTime begin = day.Add(TimeSpan.Parse(s.Start)), end = day.Add(TimeSpan.Parse(s.End));
-            DateTime[] edges = s.HasBreak ? new[] { begin, day.Add(TimeSpan.Parse(s.BreakStart)), day.Add(TimeSpan.Parse(s.BreakEnd)), end } : new[] { begin, end };
+            WorkSchedule schedule = s.ScheduleAt(day);
+            if (!WorkClock.IsWorkingDay(schedule, day)) continue;
+            DateTime begin = day.Add(TimeSpan.Parse(schedule.Start)), end = day.Add(TimeSpan.Parse(schedule.End));
+            DateTime[] edges = schedule.HasBreak ? new[] { begin, day.Add(TimeSpan.Parse(schedule.BreakStart)), day.Add(TimeSpan.Parse(schedule.BreakEnd)), end } : new[] { begin, end };
             Block block = new Block { Entry = entry };
             for (int interval = 0; interval < edges.Length; interval += 2)
             {
@@ -157,7 +158,9 @@ public static class AbsenceClock
             AbsenceDay day;
             if (daily != null && daily.TryGetValue(block.Pieces[0].From.Date, out day)) { day.AutoMinutes += 30; if (block.Retro) day.RetroMinutes += 30; }
         }
-        double dailySeconds = (TimeSpan.Parse(s.End) - TimeSpan.Parse(s.Start)).TotalSeconds - (s.HasBreak ? (TimeSpan.Parse(s.BreakEnd) - TimeSpan.Parse(s.BreakStart)).TotalSeconds : 0);
+        WorkSchedule monthSchedule = s.ScheduleAt(now);
+        double dailySeconds = (TimeSpan.Parse(monthSchedule.End) - TimeSpan.Parse(monthSchedule.Start)).TotalSeconds
+            - (monthSchedule.HasBreak ? (TimeSpan.Parse(monthSchedule.BreakEnd) - TimeSpan.Parse(monthSchedule.BreakStart)).TotalSeconds : 0);
         foreach (Block block in blocks) foreach (Piece piece in block.Pieces)
         {
             decimal paid = block.Covered ? 100m : block.Entry.PayPercent;
@@ -170,7 +173,7 @@ public static class AbsenceClock
             if (elapsed == 0 || piece.From.Year != now.Year || piece.From.Month != now.Month) continue;
             result.MonthElapsedSeconds += elapsed;
             if (!block.Covered && block.Entry.PayPercent < 100) result.MonthUncoveredSeconds += elapsed;
-            int days = s.ManualDays && s.ManualMonth == piece.From.ToString("yyyy-MM") ? s.Days : WorkClock.CountDays(s, piece.From);
+            int days = monthSchedule.ManualDays && monthSchedule.ManualMonth == piece.From.ToString("yyyy-MM") ? monthSchedule.Days : WorkClock.CountDays(s, piece.From);
             decimal loss = (s.MonthlySalary / days) * (decimal)elapsed / (decimal)dailySeconds * (100 - paid) / 100m;
             result.MonthLoss += loss; if (piece.From.Date == now.Date) result.TodayLoss += loss;
             AbsenceDay reportDay;
@@ -189,9 +192,9 @@ public static class AbsenceClock
         foreach (AbsenceEntry entry in ordered)
         {
             if (entry == null || entry.Until <= entry.From || (entry.Until - entry.From).TotalDays > 366 || entry.Kind < 0 || entry.Kind > 2 || entry.PayPercent < 0 || entry.PayPercent > 100 || entry.From.Ticks % TimeSpan.TicksPerMinute != 0 || entry.Until.Ticks % TimeSpan.TicksPerMinute != 0) throw new Exception("请假日期、类型或计薪比例无效，单条最长366天。");
-            bool wholeDays = entry.From.TimeOfDay == TimeSpan.Parse(s.Start) && entry.Until.TimeOfDay == TimeSpan.Parse(s.End);
+            bool wholeDays = entry.From.TimeOfDay == TimeSpan.Parse(s.ScheduleAt(entry.From).Start) && entry.Until.TimeOfDay == TimeSpan.Parse(s.ScheduleAt(entry.Until).End);
             if (!wholeDays && (entry.Until - entry.From).Ticks % (30 * TimeSpan.TicksPerMinute) != 0) throw new Exception("请假按整半小时登记，整天请假按当前作息。");
-            if (Blocks(s, entry).Count == 0) throw new Exception("该时段没有有效工作时间，请检查休息日和作息。");
+            if (Blocks(s, entry).Count == 0) throw new Exception(string.Format("请假 {0:yyyy-MM-dd HH:mm} 至 {1:yyyy-MM-dd HH:mm} 没有有效工作时间，请检查该时段的休息日和作息。", entry.From, entry.Until));
         }
         ordered.Sort(delegate(AbsenceEntry a, AbsenceEntry b) { return a.From.CompareTo(b.From); });
         for (int i = 1; i < ordered.Count; i++) if (ordered[i].From < ordered[i - 1].Until) throw new Exception("请假记录不能重叠，请先删除或调整原记录。");
@@ -202,7 +205,9 @@ public sealed class AbsenceForm : Form
 {
     private readonly Settings draft;
     private readonly ListBox records;
-    private readonly Label info;
+    private readonly Label info, listMonth;
+    private readonly RecordMonthFilter filter;
+    private readonly List<int> visibleRecords = new List<int>();
     private readonly Button add;
     private int editingIndex = -1;
     private bool fillingRecords, loadingEditor, editorDirty;
@@ -224,11 +229,13 @@ public sealed class AbsenceForm : Form
         Controls.Add(new Label { Text = "结束", Bounds = new Rectangle(320, 108, 65, 26) });
         DateTimePicker until = new DateTimePicker { Name = "AbsenceUntil", Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", Value = DateTime.Today.Add(TimeSpan.Parse(source.End)), Bounds = new Rectangle(385, 104, 215, 28) }; Controls.Add(until);
         Button whole = new Button { Text = "按所选日期整天", Bounds = new Rectangle(20, 151, 175, 32) }; Controls.Add(whole);
-        whole.Click += delegate { from.Value = from.Value.Date.Add(TimeSpan.Parse(draft.Start)); until.Value = until.Value.Date.Add(TimeSpan.Parse(draft.End)); editorDirty = true; };
+        whole.Click += delegate { from.Value = from.Value.Date.Add(TimeSpan.Parse(draft.ScheduleAt(from.Value).Start)); until.Value = until.Value.Date.Add(TimeSpan.Parse(draft.ScheduleAt(until.Value).End)); editorDirty = true; };
         add = new Button { Name = "AddAbsence", Text = "添加请假", Bounds = new Rectangle(205, 151, 120, 32) }; Controls.Add(add);
         Button newEntry = new Button { Name = "NewAbsence", Text = "新建请假", Bounds = new Rectangle(335, 151, 105, 32) }; Controls.Add(newEntry);
         Button remove = new Button { Name = "RemoveAbsence", Text = "删除选中记录", Bounds = new Rectangle(450, 151, 150, 32) }; Controls.Add(remove);
-        records = new ListBox { Name = "AbsenceEntries", Bounds = new Rectangle(20, 200, 580, 185), HorizontalScrollbar = true }; Controls.Add(records);
+        listMonth = new Label { Bounds = new Rectangle(20, 187, 350, 20) }; Controls.Add(listMonth);
+        filter = new RecordMonthFilter { Bounds = new Rectangle(465, 183, 134, 24) }; Controls.Add(filter);
+        records = new ListBox { Name = "AbsenceEntries", Bounds = new Rectangle(20, 211, 580, 174), HorizontalScrollbar = true }; Controls.Add(records);
         info = new Label { Name = "AbsenceInfo", Bounds = new Rectangle(20, 402, 580, 52) }; Controls.Add(info);
         Controls.Add(new Label { Text = "可提前安排或补录，扣除午休和休息日。计薪0%=无薪，100%=全额发薪。\n调休不预留；之后完成的加班可补抵同月较早、勾选优先调休的非全薪请假。\n已使用的调休先保留；有效尾数不足半小时不扣调休，历史修改会重新计算。\n此处自动扣除的调休，请勿再到加班窗口重复登记。", Bounds = new Rectangle(20, 463, 580, 90) });
         Button save = new Button { Name = "SaveAbsence", Text = "保存并应用", Bounds = new Rectangle(410, 570, 190, 36) }; Controls.Add(save);
@@ -247,7 +254,9 @@ public sealed class AbsenceForm : Form
                 next.Validate(); draft.Absences = next.Absences;
                 if (kind.SelectedIndex == 0) draft.PersonalLeavePercent = ratio; else if (kind.SelectedIndex == 1) draft.SickLeavePercent = ratio; else draft.AnnualLeavePercent = ratio;
                 if (editingIndex < 0) editingIndex = draft.Absences.Count - 1;
-                editorDirty = false; RefreshRecords(); return true;
+                editorDirty = false;
+                if (!filter.Includes(entry.From, entry.Until)) filter.Checked = true;
+                RefreshRecords(); return true;
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "请假未保存"); return false; }
         };
@@ -255,21 +264,26 @@ public sealed class AbsenceForm : Form
         records.SelectedIndexChanged += delegate
         {
             if (fillingRecords || records.SelectedIndex < 0) return;
-            int selected = records.SelectedIndex;
-            if (editorDirty && !commitRecord()) { fillingRecords = true; records.SelectedIndex = editingIndex; fillingRecords = false; return; }
-            fillingRecords = loadingEditor = true; editingIndex = selected; records.SelectedIndex = selected;
+            int selected = visibleRecords[records.SelectedIndex];
+            if (editorDirty && !commitRecord()) { fillingRecords = true; records.SelectedIndex = visibleRecords.IndexOf(editingIndex); fillingRecords = false; return; }
+            fillingRecords = loadingEditor = true; editingIndex = selected; records.SelectedIndex = visibleRecords.IndexOf(selected);
             AbsenceEntry entry = draft.Absences[selected]; kind.SelectedIndex = entry.Kind; percent.Text = entry.PayPercent.ToString(CultureInfo.CurrentCulture);
             from.Value = entry.From; until.Value = entry.Until; bank.Checked = entry.UseTimeOff;
             editorDirty = false; fillingRecords = loadingEditor = false; add.Text = "更新选中";
         };
-        newEntry.Click += delegate
+        Action clearEditor = delegate
         {
-            if (editorDirty && !commitRecord()) return;
             loadingEditor = true; editingIndex = -1; records.ClearSelected(); kind.SelectedIndex = 0; percent.Text = draft.PersonalLeavePercent.ToString(CultureInfo.CurrentCulture);
             from.Value = DateTime.Today.Add(TimeSpan.Parse(draft.Start)); until.Value = DateTime.Today.Add(TimeSpan.Parse(draft.End)); bank.Checked = true;
             editorDirty = false; loadingEditor = false; add.Text = "添加请假";
         };
-        remove.Click += delegate { if (records.SelectedIndex >= 0) { draft.Absences.RemoveAt(records.SelectedIndex); editingIndex = -1; editorDirty = false; newEntry.PerformClick(); RefreshRecords(); } };
+        newEntry.Click += delegate { if (!editorDirty || commitRecord()) clearEditor(); };
+        remove.Click += delegate { if (records.SelectedIndex >= 0) { draft.Absences.RemoveAt(visibleRecords[records.SelectedIndex]); clearEditor(); RefreshRecords(); } };
+        filter.ViewChanged += delegate
+        {
+            if (!editorDirty && editingIndex >= 0 && !filter.Includes(draft.Absences[editingIndex].From, draft.Absences[editingIndex].Until)) clearEditor();
+            RefreshRecords();
+        };
         save.Click += delegate
         {
             try
@@ -292,10 +306,18 @@ public sealed class AbsenceForm : Form
     private void RefreshRecords()
     {
         fillingRecords = true; records.Items.Clear();
-        foreach (AbsenceEntry entry in draft.Absences) records.Items.Add(AbsenceClock.Names[entry.Kind] + " 发薪" + entry.PayPercent + "%" + (entry.PayPercent == 0 ? "（无薪）" : entry.PayPercent == 100 ? "（全薪不扣款）" : "") + " " + entry.From.ToString("yyyy-MM-dd HH:mm") + "—" + entry.Until.ToString("yyyy-MM-dd HH:mm") + (entry.UseTimeOff ? " 优先调休" : " 不用调休"));
-        if (editingIndex >= 0 && editingIndex < records.Items.Count) records.SelectedIndex = editingIndex;
-        add.Text = editingIndex >= 0 ? "更新选中" : "添加请假"; fillingRecords = false;
+        visibleRecords.Clear();
+        listMonth.Text = filter.Checked ? "所有月份的请假记录" : filter.Month.ToString("yyyy年M月") + "请假记录";
+        for (int i = 0; i < draft.Absences.Count; i++)
+        {
+            AbsenceEntry entry = draft.Absences[i];
+            if (!filter.Includes(entry.From, entry.Until)) continue;
+            visibleRecords.Add(i);
+            records.Items.Add(AbsenceClock.Names[entry.Kind] + " 发薪" + entry.PayPercent + "%" + (entry.PayPercent == 0 ? "（无薪）" : entry.PayPercent == 100 ? "（全薪不扣款）" : "") + " " + entry.From.ToString("yyyy-MM-dd HH:mm") + "—" + entry.Until.ToString("yyyy-MM-dd HH:mm") + (entry.UseTimeOff ? " 优先调休" : " 不用调休"));
+        }
+        records.SelectedIndex = visibleRecords.IndexOf(editingIndex);
+        add.Text = editingIndex < 0 ? "添加请假" : records.SelectedIndex < 0 ? "更新当前编辑" : "更新选中"; fillingRecords = false;
         AbsenceSnapshot status = AbsenceClock.At(draft, DateTime.Now);
-        info.Text = "今日计划请假 " + (status.TodaySeconds / 3600).ToString("0.##") + " 小时；自动调休 " + (status.UsedToday / 60m).ToString("0.#") + " 小时；本月补抵 " + (status.MonthRetroMinutes / 60m).ToString("0.#") + " 小时\n" + (draft.PrivacyMode ? "请假扣款已隐藏" : "今日请假扣薪 ¥ " + status.TodayLoss.ToString("N2")) + "（已扣除调休覆盖；未来请假不提前扣薪）";
+        info.Text = "本月已发生请假 " + (status.MonthElapsedSeconds / 3600).ToString("0.##") + " 小时 · 今日计划 " + (status.TodaySeconds / 3600).ToString("0.##") + " 小时；自动调休 " + (status.UsedToday / 60m).ToString("0.#") + " 小时；本月补抵 " + (status.MonthRetroMinutes / 60m).ToString("0.#") + " 小时\n" + (draft.PrivacyMode ? "请假扣款已隐藏" : "今日请假扣薪 ¥ " + status.TodayLoss.ToString("N2")) + "（已扣除调休覆盖；未来请假不提前扣薪）";
     }
 }

@@ -11,12 +11,11 @@ using System.Windows.Forms;
 using System.Xml.Serialization;
 
 [Serializable]
-public class Settings
+public class Settings : WorkSchedule
 {
     public decimal MonthlySalary = 0;
-    public string Start = "09:00", End = "18:00", BreakStart = "12:00", BreakEnd = "13:00";
-    public bool HasBreak = true, ManualDays = false, AlwaysOnTop = true;
-    public int WorkMode = 1, Days = 22, SingleRest = 0, X = -1, Y = -1;
+    public bool AlwaysOnTop = true;
+    public int X = -1, Y = -1;
     public int Theme = 0;
     public int WidgetSize = 0;
     public bool RemindersEnabled = false;
@@ -41,27 +40,53 @@ public class Settings
     public string DetailVisible = "income,rate,progress,countdown,encouragement,month,hours,overtime,absence";
     public bool HoverEnabled = true;
     public string HoverVisible = "income,rate,progress,countdown";
-    public string ManualMonth = DateTime.Today.ToString("yyyy-MM");
-    public DateTime DoubleSaturday = new DateTime(2026, 10, 31);
+    public List<HistoricalSchedule> ScheduleHistory = new List<HistoricalSchedule>();
 
     public Settings Copy()
     {
         Settings copy = (Settings)MemberwiseClone();
+        copy.ScheduleHistory = new List<HistoricalSchedule>(ScheduleHistory);
         copy.OvertimeEntries = OvertimeEntries.ConvertAll(delegate(OvertimeEntry entry) { return entry.Copy(); });
         copy.LeaveEntries = LeaveEntries.ConvertAll(delegate(LeaveEntry entry) { return entry.Copy(); });
         copy.Absences = Absences.ConvertAll(delegate(AbsenceEntry entry) { return entry.Copy(); }); return copy;
     }
+    public WorkSchedule ScheduleAt(DateTime date)
+    {
+        foreach (HistoricalSchedule prior in ScheduleHistory)
+            if (date < prior.UntilMonth) return prior;
+        return this;
+    }
+
+    public void PreserveEarlierSchedule(Settings previous, DateTime changedOn)
+    {
+        DateTime first = WorkClock.MonthStart(changedOn);
+        if (ScheduleHistory.Count > 0 && first <= ScheduleHistory[ScheduleHistory.Count - 1].UntilMonth) return;
+        bool priorManualOverride = previous.ManualDays && previous.ManualMonth != ManualMonth;
+        if (!priorManualOverride && Start == previous.Start && End == previous.End && HasBreak == previous.HasBreak &&
+            BreakStart == previous.BreakStart && BreakEnd == previous.BreakEnd && WorkMode == previous.WorkMode &&
+            SingleRest == previous.SingleRest && DoubleSaturday == previous.DoubleSaturday) return;
+        ScheduleHistory.Add(new HistoricalSchedule
+        {
+            UntilMonth = first, Start = previous.Start, End = previous.End, HasBreak = previous.HasBreak,
+            BreakStart = previous.BreakStart, BreakEnd = previous.BreakEnd, WorkMode = previous.WorkMode,
+            SingleRest = previous.SingleRest, DoubleSaturday = previous.DoubleSaturday, ManualDays = previous.ManualDays,
+            ManualMonth = previous.ManualMonth, Days = previous.Days
+        });
+    }
     public void Validate()
     {
-        TimeSpan a, b, c, d;
-        if (!TimeSpan.TryParseExact(Start, @"hh\:mm", CultureInfo.InvariantCulture, out a) ||
-            !TimeSpan.TryParseExact(End, @"hh\:mm", CultureInfo.InvariantCulture, out b) || b <= a || b.TotalHours >= 24)
-            throw new Exception("下班时间需晚于上班时间，请填写同一天内的班次。");
-        if (HasBreak && (!TimeSpan.TryParseExact(BreakStart, @"hh\:mm", CultureInfo.InvariantCulture, out c) ||
-            !TimeSpan.TryParseExact(BreakEnd, @"hh\:mm", CultureInfo.InvariantCulture, out d) || c < a || d > b || d <= c || d - c >= b - a))
-            throw new Exception("午休需在上下班之间，结束时间晚于开始时间，并保留有效工时。");
-        if (MonthlySalary < 0 || MonthlySalary > 100000000 || Days < 1 || Days > 31 || WorkMode < 0 || WorkMode > 2 || SingleRest < 0 || SingleRest > 6 || Theme < 0 || Theme > 1)
-            throw new Exception("月薪、工作天数或休息制设置无效。");
+        ValidateSchedule();
+        if (MonthlySalary < 0 || MonthlySalary > 100000000 || Theme < 0 || Theme > 1)
+            throw new Exception("月薪或主题设置无效。");
+        if (ScheduleHistory == null) throw new Exception("历史作息设置无效。");
+        DateTime boundary = DateTime.MinValue;
+        foreach (HistoricalSchedule prior in ScheduleHistory)
+        {
+            if (prior == null || prior.UntilMonth <= boundary || prior.UntilMonth != WorkClock.MonthStart(prior.UntilMonth))
+                throw new Exception("历史作息月份设置无效。");
+            prior.ValidateSchedule();
+            boundary = prior.UntilMonth;
+        }
         if (ReminderMode < 0 || ReminderMode > 2) throw new Exception("休息提醒方式无效。");
         if (WaterIntervalMinutes < 1 || WaterIntervalMinutes > 1440 || RestroomIntervalMinutes < 1 || RestroomIntervalMinutes > 1440)
             throw new Exception("喝水和如厕间隔需在1至1440分钟之间。");
@@ -81,8 +106,6 @@ public class Settings
         foreach (string key in DetailCard.Keys) if (!order.Contains(key)) throw new Exception("详情组件顺序无效。");
         foreach (string key in (DetailVisible ?? "").Split(',')) if (key.Length > 0 && Array.IndexOf(DetailCard.Keys, key) < 0) throw new Exception("详情组件配置无效。");
         foreach (string key in (HoverVisible ?? "").Split(',')) if (key.Length > 0 && Array.IndexOf(DetailCard.Keys, key) < 0) throw new Exception("悬浮信息配置无效。");
-        if (DoubleSaturday.DayOfWeek != DayOfWeek.Saturday)
-            throw new Exception("大小周的参考日期请选择一个双休周的周六。");
         AbsenceClock.Validate(this); OvertimeClock.Validate(this, DateTime.Now);
     }
 }
@@ -101,7 +124,11 @@ public sealed class Snapshot
 
 public static class WorkClock
 {
-    public static bool IsWorkingDay(Settings s, DateTime date)
+    public static DateTime MonthStart(DateTime date) { return new DateTime(date.Year, date.Month, 1); }
+
+    public static bool IsWorkingDay(Settings s, DateTime date) { return IsWorkingDay(s.ScheduleAt(date), date); }
+
+    internal static bool IsWorkingDay(WorkSchedule s, DateTime date)
     {
         if (s.WorkMode == 0) return (int)date.DayOfWeek != s.SingleRest;
         if (date.DayOfWeek == DayOfWeek.Sunday) return false;
@@ -115,41 +142,43 @@ public static class WorkClock
 
     public static int CountDays(Settings s, DateTime month)
     {
+        WorkSchedule schedule = s.ScheduleAt(month);
         int days = 0;
         for (int n = 1; n <= DateTime.DaysInMonth(month.Year, month.Month); n++)
-            if (IsWorkingDay(s, new DateTime(month.Year, month.Month, n))) days++;
+            if (IsWorkingDay(schedule, new DateTime(month.Year, month.Month, n))) days++;
         return days;
     }
 
     public static Snapshot At(Settings s, DateTime now)
     {
-        DateTime start = now.Date.Add(TimeSpan.Parse(s.Start)), end = now.Date.Add(TimeSpan.Parse(s.End));
+        WorkSchedule schedule = s.ScheduleAt(now);
+        DateTime start = now.Date.Add(TimeSpan.Parse(schedule.Start)), end = now.Date.Add(TimeSpan.Parse(schedule.End));
         double total = (end - start).TotalSeconds;
         double elapsed = Math.Max(0, Math.Min(total, (now - start).TotalSeconds));
         DateTime pause = start, resume = start;
-        if (s.HasBreak)
+        if (schedule.HasBreak)
         {
-            pause = now.Date.Add(TimeSpan.Parse(s.BreakStart));
-            resume = now.Date.Add(TimeSpan.Parse(s.BreakEnd));
+            pause = now.Date.Add(TimeSpan.Parse(schedule.BreakStart));
+            resume = now.Date.Add(TimeSpan.Parse(schedule.BreakEnd));
             // 直接根据时间求交集，避免程序关闭、休眠或午休时误累计。
             elapsed -= Math.Max(0, Math.Min((resume - pause).TotalSeconds, (now - pause).TotalSeconds));
             total -= (resume - pause).TotalSeconds;
         }
         Snapshot result = new Snapshot();
-        result.WorkingDay = IsWorkingDay(s, now);
+        result.WorkingDay = IsWorkingDay(schedule, now);
         result.Total = total;
         result.Elapsed = result.WorkingDay ? Math.Max(0, Math.Min(total, elapsed)) : 0;
         result.Progress = result.Elapsed / total;
         result.Remaining = total - result.Elapsed;
-        result.MonthDays = s.ManualDays && s.ManualMonth == now.ToString("yyyy-MM") ? s.Days : CountDays(s, now);
+        result.MonthDays = schedule.ManualDays && schedule.ManualMonth == now.ToString("yyyy-MM") ? schedule.Days : CountDays(s, now);
         result.Daily = s.MonthlySalary / result.MonthDays;
         result.PerSecond = result.Daily / (decimal)total;
         result.Earned = result.Daily * (decimal)result.Progress;
         // 月累计是当前配置下的估算，不依赖程序运行历史；封顶不影响既有今日收入。
         int completedDays = 0;
-        for (int day = 1; day < now.Day; day++) if (IsWorkingDay(s, new DateTime(now.Year, now.Month, day))) completedDays++;
+        for (int day = 1; day < now.Day; day++) if (IsWorkingDay(schedule, new DateTime(now.Year, now.Month, day))) completedDays++;
         result.MonthEarned = completedDays + (decimal)result.Progress >= result.MonthDays ? s.MonthlySalary : Math.Min(s.MonthlySalary, result.Daily * completedDays + result.Earned);
-        result.Status = !result.WorkingDay ? "今日休息" : now < start ? "尚未开工" : now >= end ? "今日已下班" : s.HasBreak && now >= pause && now < resume ? "午休充电中" : "正在积累小确幸";
+        result.Status = !result.WorkingDay ? "今日休息" : now < start ? "尚未开工" : now >= end ? "今日已下班" : schedule.HasBreak && now >= pause && now < resume ? "午休充电中" : "正在积累小确幸";
         result.Overtime = OvertimeClock.At(s, now);
         result.Absence = result.Overtime.Absence ?? new AbsenceSnapshot();
         result.ReminderElapsed = Math.Max(0, result.Elapsed - result.Absence.TodayElapsed);
@@ -287,7 +316,7 @@ public sealed class SettingsForm : Form
         salary = new NumericUpDown { Location = new Point(197, 96), Width = 244, Maximum = 100000000, DecimalPlaces = 2, ThousandsSeparator = true, Value = settings.MonthlySalary };
         Controls.Add(salary);
         LabelAt("每周休息制", 24, 145, 150);
-        mode = new ComboBox { Location = new Point(197, 142), Width = 244, DropDownStyle = ComboBoxStyle.DropDownList };
+        mode = new ComboBox { Name = "WorkMode", Location = new Point(197, 142), Width = 244, DropDownStyle = ComboBoxStyle.DropDownList };
         mode.Items.AddRange(new object[] { "单休", "双休（周六、周日）", "大小周（交替单双休）" });
         mode.SelectedIndex = settings.WorkMode; Controls.Add(mode);
         LabelAt("单休休息日", 24, 190, 150);
@@ -321,7 +350,7 @@ public sealed class SettingsForm : Form
         dailySummary = new CheckBox { Name = "DailySummary", Text = "下班时弹窗汇总今日收入", Location = new Point(24, 617), Size = new Size(410, 29), Checked = settings.DailySummaryEnabled }; Controls.Add(dailySummary);
         Label reminderNote = LabelAt("间隔按上班时间累计，午休暂停，同时到期合并。\n下班总结当天补发一次；保存或重启重计休息间隔。", 24, 655, 422);
         reminderNote.Size = new Size(422, 50); reminderNote.Font = new Font(Font.FontFamily, 9);
-        Label note = LabelAt("自动天数不含节假日和调休；手动覆盖仅当月有效。\n手动天数影响日薪；每日是否上班仍按休息制判断。", 24, 718, 422);
+        Label note = LabelAt("自动天数不含节假日和调休；手动覆盖仅当月有效。\n作息变更从本月起，之前月份沿用原作息。", 24, 718, 422);
         note.Size = new Size(422, 52); note.Font = new Font(Font.FontFamily, 9); note.ForeColor = calculated.ForeColor;
         Button save = new Button { Text = "保存设置", Location = new Point(252, 787), Size = new Size(189, 43), BackColor = Color.FromArgb(31, 94, 74), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         save.FlatAppearance.BorderSize = 0; Controls.Add(save);
@@ -420,6 +449,7 @@ public sealed class SettingsForm : Form
             next.PetScale = petScale.Value;
             try
             {
+                next.PreserveEarlierSchedule(original, DateTime.Today);
                 next.Validate(); string previousCommand = StartupOption.CurrentCommand; bool previousStartup = !string.IsNullOrEmpty(previousCommand);
                 bool startupChanged = startupTouched && (startWithWindows.Checked ? !StartupOption.UsesCurrentPath : previousStartup);
                 if (startupChanged) StartupOption.Apply(startWithWindows.Checked);
@@ -1829,7 +1859,7 @@ public static class Tests
                 while (!popup.IsDisposed && waiting.Elapsed.TotalSeconds < 17) { Application.DoEvents(); Thread.Sleep(25); }
                 check(popup.IsDisposed && waiting.Elapsed.TotalSeconds >= 14, "Popup automatically dismisses after fifteen seconds");
             }
-            OvertimeTests.Run(check); AbsenceTests.Run(check); PetInputTests.Run(check); CommandMemoTests.Run(check); RetroTimeOffTests.Run(check); MonthHoursTests.Run(check); TodayIncomeTests.Run(check); MonthlyLedgerTests.Run(check); LeaveCorrectionTests.Run(check);
+            OvertimeTests.Run(check); AbsenceTests.Run(check); PetInputTests.Run(check); CommandMemoTests.Run(check); RetroTimeOffTests.Run(check); MonthHoursTests.Run(check); MonthRolloverTests.Run(check); TodayIncomeTests.Run(check); MonthlyLedgerTests.Run(check); LeaveCorrectionTests.Run(check);
             report.AppendLine("All " + checks + " checks passed.");
         }
         catch (Exception ex) { report.AppendLine(ex.ToString()); Environment.ExitCode = 1; }

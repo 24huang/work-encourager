@@ -39,7 +39,7 @@ public static class LeaveCorrectionTests
         Storage.Save(editable);
         using (AbsenceForm form = new AbsenceForm(editable))
         {
-            form.Opacity = 0; form.Show(); Application.DoEvents(); ListBox list = (ListBox)form.Controls["AbsenceEntries"];
+            form.Opacity = 0; form.Show(); Application.DoEvents(); ((CheckBox)form.Controls["AllRecordMonths"]).Checked = true; ListBox list = (ListBox)form.Controls["AbsenceEntries"];
             list.SelectedIndex = 0;
             check(form.Controls["AbsencePercent"].Text == "100" && form.Controls["AddAbsence"].Text == "更新选中" && list.Items[0].ToString().Contains("全薪不扣款"), "Selecting an existing full-pay record exposes its saved pay ratio and edit mode clearly");
             form.Controls["AbsencePercent"].Text = "0"; list.SelectedIndex = 1; form.Controls["AbsencePercent"].Text = "0";
@@ -51,7 +51,7 @@ public static class LeaveCorrectionTests
         Settings empty = new Settings { MonthlySalary = 8800, DailySummaryEnabled = false, PetEnabled = false };
         using (AbsenceForm form = new AbsenceForm(empty))
         {
-            form.Opacity = 0; form.Show(); Application.DoEvents();
+            form.Opacity = 0; form.Show(); Application.DoEvents(); ((CheckBox)form.Controls["AllRecordMonths"]).Checked = true;
             ((DateTimePicker)form.Controls["AbsenceFrom"]).Value = next.AddHours(9); ((DateTimePicker)form.Controls["AbsenceUntil"]).Value = next.AddHours(10);
             ((Button)form.Controls["SaveAbsence"]).PerformClick();
             check(Storage.Load().Absences.Count == 1 && Storage.Load().Absences[0].PayPercent == 0, "Direct save commits a newly entered unpaid record even without a separate add click");
@@ -59,7 +59,7 @@ public static class LeaveCorrectionTests
         Settings one = Storage.Load();
         using (AbsenceForm form = new AbsenceForm(one))
         {
-            form.Opacity = 0; form.Show(); Application.DoEvents(); ((ListBox)form.Controls["AbsenceEntries"]).SelectedIndex = 0;
+            form.Opacity = 0; form.Show(); Application.DoEvents(); ((CheckBox)form.Controls["AllRecordMonths"]).Checked = true; ((ListBox)form.Controls["AbsenceEntries"]).SelectedIndex = 0;
             ((Button)form.Controls["NewAbsence"]).PerformClick();
             ((DateTimePicker)form.Controls["AbsenceFrom"]).Value = second.AddHours(13); ((DateTimePicker)form.Controls["AbsenceUntil"]).Value = second.AddHours(14);
             ((Button)form.Controls["SaveAbsence"]).PerformClick();
@@ -69,7 +69,7 @@ public static class LeaveCorrectionTests
         using (AbsenceForm form = new AbsenceForm(empty))
         using (Timer answer = new Timer { Interval = 25 })
         {
-            form.Opacity = 0; form.Show(); Application.DoEvents();
+            form.Opacity = 0; form.Show(); Application.DoEvents(); ((CheckBox)form.Controls["AllRecordMonths"]).Checked = true;
             ((DateTimePicker)form.Controls["AbsenceFrom"]).Value = next.AddHours(9); ((DateTimePicker)form.Controls["AbsenceUntil"]).Value = next.AddHours(10);
             int choice = 7;
             answer.Tick += delegate

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.Windows.Forms;
 
@@ -70,7 +70,7 @@ public static class OvertimeTests
         Storage.Save(ui);
         using (OvertimeForm form = new OvertimeForm(ui))
         {
-            form.Opacity = 0; form.Show(); Application.DoEvents();
+            form.Opacity = 0; form.Show(); Application.DoEvents(); ((CheckBox)form.Controls["AllRecordMonths"]).Checked = true;
             ((NumericUpDown)form.Controls["OvertimeDuration"]).Value = 90;
             ((Button)form.Controls["AddOvertime"]).PerformClick();
             check(((ListBox)form.Controls["OvertimeEntries"]).Items.Count == 2, "The real form adds a today-only overtime segment from a preset duration");

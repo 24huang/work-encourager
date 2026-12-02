@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -97,7 +97,9 @@ public sealed class OvertimeForm : Form
     private readonly ListBox overtimeList, leaveList;
     private readonly DateTimePicker start, leaveDate;
     private readonly NumericUpDown duration, leaveMinutes;
-    private readonly Label balance, finish;
+    private readonly Label balance, finish, heading;
+    private readonly RecordMonthFilter filter;
+    private readonly List<int> visibleOvertime = new List<int>(), visibleLeave = new List<int>();
     public Settings Result;
     public OvertimeForm(Settings source, Func<Settings> getCurrent = null)
     {
@@ -105,7 +107,8 @@ public sealed class OvertimeForm : Form
         Font = new Font("Microsoft YaHei UI", 9); StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         ClientSize = new Size(600, Math.Min(700, Screen.FromPoint(Cursor.Position).WorkingArea.Height - 100)); AutoScroll = true;
-        Controls.Add(new Label { Text = DateTime.Today.ToString("yyyy年M月d日") + " · 今日加班", Bounds = new Rectangle(20, 15, 560, 28), Font = new Font(Font, FontStyle.Bold) });
+        heading = new Label { Bounds = new Rectangle(20, 15, 380, 28), Font = new Font(Font, FontStyle.Bold) }; Controls.Add(heading);
+        filter = new RecordMonthFilter { Bounds = new Rectangle(440, 14, 145, 25) }; Controls.Add(filter);
         Controls.Add(new Label { Text = "开始时间", Bounds = new Rectangle(20, 53, 90, 26) });
         start = new DateTimePicker { Name = "OvertimeStart", Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true, Bounds = new Rectangle(115, 50, 110, 28), Value = DateTime.Today.Add(TimeSpan.Parse(source.End)) }; Controls.Add(start);
         Controls.Add(new Label { Text = "预设时长 / 分钟", Bounds = new Rectangle(250, 53, 135, 26) });
@@ -115,7 +118,7 @@ public sealed class OvertimeForm : Form
         start.ValueChanged += delegate { finish.Text = "预计结束 " + DateTime.Today.Add(start.Value.TimeOfDay).AddMinutes((double)duration.Value).ToString("MM-dd HH:mm") + "；不足整半小时不计入"; };
         finish.Text = "开始默认正常下班时间，可调整；时长按整半小时填写";
         Button add = new Button { Name = "AddOvertime", Text = "添加今日加班", Bounds = new Rectangle(20, 124, 170, 32) }; Controls.Add(add);
-        Button remove = new Button { Text = "删除选中加班", Bounds = new Rectangle(205, 124, 170, 32) }; Controls.Add(remove);
+        Button remove = new Button { Name = "RemoveOvertime", Text = "删除选中加班", Bounds = new Rectangle(205, 124, 170, 32) }; Controls.Add(remove);
         Button stop = new Button { Name = "StopOvertime", Text = "现在结束选中段", Bounds = new Rectangle(390, 124, 190, 32) }; Controls.Add(stop);
         overtimeList = new ListBox { Name = "OvertimeEntries", Bounds = new Rectangle(20, 166, 560, 120), HorizontalScrollbar = true }; Controls.Add(overtimeList);
         Controls.Add(new Label { Text = "已用调休（只冲抵加班余额，不改变正常工资估算）", Bounds = new Rectangle(20, 300, 560, 27) });
@@ -138,14 +141,14 @@ public sealed class OvertimeForm : Form
                 if (draft.MonthlySalary <= 0) throw new Exception("请先设置月薪，才能折算正常时薪。");
                 Snapshot normal = WorkClock.At(draft, DateTime.Today);
                 Settings next = draft.Copy(); next.OvertimeEntries.Add(new OvertimeEntry { Start = from, Minutes = (int)duration.Value, HourlyRate = normal.Daily / ((decimal)normal.Total / 3600m) });
-                OvertimeClock.Validate(next, DateTime.Now); draft.OvertimeEntries = next.OvertimeEntries; RefreshRecords(); overtimeList.SelectedIndex = draft.OvertimeEntries.Count - 1;
+                OvertimeClock.Validate(next, DateTime.Now); draft.OvertimeEntries = next.OvertimeEntries; RefreshRecords(); overtimeList.SelectedIndex = visibleOvertime.IndexOf(draft.OvertimeEntries.Count - 1);
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "加班未添加"); }
         };
         remove.Click += delegate
         {
             if (overtimeList.SelectedIndex < 0) return;
-            try { Settings next = draft.Copy(); next.OvertimeEntries.RemoveAt(overtimeList.SelectedIndex); OvertimeClock.Validate(next, DateTime.Now); draft.OvertimeEntries = next.OvertimeEntries; RefreshRecords(); }
+            try { Settings next = draft.Copy(); next.OvertimeEntries.RemoveAt(visibleOvertime[overtimeList.SelectedIndex]); OvertimeClock.Validate(next, DateTime.Now); draft.OvertimeEntries = next.OvertimeEntries; RefreshRecords(); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "记录未删除"); }
         };
         stop.Click += delegate
@@ -153,7 +156,7 @@ public sealed class OvertimeForm : Form
             if (overtimeList.SelectedIndex < 0) return;
             try
             {
-                Settings next = draft.Copy(); OvertimeEntry entry = next.OvertimeEntries[overtimeList.SelectedIndex]; DateTime now = DateTime.Now;
+                Settings next = draft.Copy(); OvertimeEntry entry = next.OvertimeEntries[visibleOvertime[overtimeList.SelectedIndex]]; DateTime now = DateTime.Now;
                 if (entry.Start.Date != now.Date || now < entry.Start || now >= entry.End) throw new Exception("只能提前结束今天正在进行的加班。");
                 entry.Finished = true; entry.StoppedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
                 OvertimeClock.Validate(next, now); draft.OvertimeEntries = next.OvertimeEntries; RefreshRecords();
@@ -162,10 +165,10 @@ public sealed class OvertimeForm : Form
         };
         use.Click += delegate
         {
-            try { DateTime checkpoint = leaveDate.Value.Date == DateTime.Today ? DateTime.Now : leaveDate.Value.Date.AddDays(1).AddTicks(-1); if ((int)leaveMinutes.Value > OvertimeClock.At(draft, checkpoint).BalanceMinutes) throw new Exception("调休余额不足（已自动补抵请假的时长不能再次使用）。"); Settings next = draft.Copy(); next.LeaveEntries.Add(new LeaveEntry { Date = leaveDate.Value.Date, Minutes = (int)leaveMinutes.Value, RegisteredAt = DateTime.Now }); OvertimeClock.Validate(next, DateTime.Now); draft.LeaveEntries = next.LeaveEntries; RefreshRecords(); }
+            try { DateTime checkpoint = leaveDate.Value.Date == DateTime.Today ? DateTime.Now : leaveDate.Value.Date.AddDays(1).AddTicks(-1); if ((int)leaveMinutes.Value > OvertimeClock.At(draft, checkpoint).BalanceMinutes) throw new Exception("调休余额不足（已自动补抵请假的时长不能再次使用）。"); Settings next = draft.Copy(); next.LeaveEntries.Add(new LeaveEntry { Date = leaveDate.Value.Date, Minutes = (int)leaveMinutes.Value, RegisteredAt = DateTime.Now }); OvertimeClock.Validate(next, DateTime.Now); draft.LeaveEntries = next.LeaveEntries; if (!filter.Includes(leaveDate.Value.Date)) filter.Checked = true; RefreshRecords(); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "调休未登记"); }
         };
-        undo.Click += delegate { if (leaveList.SelectedIndex >= 0) { draft.LeaveEntries.RemoveAt(leaveList.SelectedIndex); RefreshRecords(); } };
+        undo.Click += delegate { if (leaveList.SelectedIndex >= 0) { draft.LeaveEntries.RemoveAt(visibleLeave[leaveList.SelectedIndex]); RefreshRecords(); } };
         save.Click += delegate
         {
             try
@@ -181,14 +184,30 @@ public sealed class OvertimeForm : Form
         };
         BackColor = source.Theme == 0 ? Color.FromArgb(18, 23, 43) : Color.FromArgb(252, 241, 249); ForeColor = source.Theme == 0 ? Color.FromArgb(223, 232, 250) : Color.FromArgb(86, 55, 91);
         foreach (Control control in Controls) if (control is Button || control is ListBox || control is NumericUpDown) { control.BackColor = source.Theme == 0 ? Color.FromArgb(32, 42, 67) : Color.FromArgb(255, 248, 254); control.ForeColor = ForeColor; }
+        filter.ViewChanged += delegate { leaveDate.MaxDate = DateTime.Today; RefreshRecords(); };
         RefreshRecords();
     }
     public void ApplyPrivacy(bool enabled) { draft.PrivacyMode = enabled; RefreshRecords(); }
     private void RefreshRecords()
     {
         overtimeList.Items.Clear(); leaveList.Items.Clear();
-        foreach (OvertimeEntry entry in draft.OvertimeEntries) overtimeList.Items.Add(entry.Start.ToString("yyyy-MM-dd HH:mm") + "—" + entry.End.ToString("HH:mm") + (entry.Finished ? " 已结束" : " 预设" + (entry.Minutes / 60m).ToString("0.#") + "小时") + (draft.PrivacyMode ? " · 金额隐藏" : " · 时薪 ¥" + entry.HourlyRate.ToString("N2")));
-        foreach (LeaveEntry entry in draft.LeaveEntries) leaveList.Items.Add(entry.Date.ToString("yyyy-MM-dd") + " 已用 " + (entry.Minutes / 60m).ToString("0.#") + " 小时");
-        balance.Text = OvertimeClock.Text(draft, OvertimeClock.At(draft, DateTime.Now));
+        heading.Text = (filter.Checked ? "所有月份" : filter.Month.ToString("yyyy年M月")) + " · 加班与调休记录";
+        visibleOvertime.Clear(); visibleLeave.Clear();
+        for (int i = 0; i < draft.OvertimeEntries.Count; i++)
+        {
+            OvertimeEntry entry = draft.OvertimeEntries[i];
+            if (!filter.Includes(entry.Start)) continue;
+            visibleOvertime.Add(i);
+            overtimeList.Items.Add(entry.Start.ToString("yyyy-MM-dd HH:mm") + "—" + entry.End.ToString("HH:mm") + (entry.Finished ? " 已结束" : " 预设" + (entry.Minutes / 60m).ToString("0.#") + "小时") + (draft.PrivacyMode ? " · 金额隐藏" : " · 时薪 ¥" + entry.HourlyRate.ToString("N2")));
+        }
+        for (int i = 0; i < draft.LeaveEntries.Count; i++)
+        {
+            LeaveEntry entry = draft.LeaveEntries[i];
+            if (!filter.Includes(entry.Date)) continue;
+            visibleLeave.Add(i);
+            leaveList.Items.Add(entry.Date.ToString("yyyy-MM-dd") + " 已用 " + (entry.Minutes / 60m).ToString("0.#") + " 小时");
+        }
+        OvertimeSnapshot value = OvertimeClock.At(draft, DateTime.Now);
+        balance.Text = "本月加班 " + (value.MonthMinutes / 60m).ToString("0.#") + " 小时 · 已用调休 " + (value.MonthUsedMinutes / 60m).ToString("0.#") + " 小时\n" + OvertimeClock.Text(draft, value);
     }
 }

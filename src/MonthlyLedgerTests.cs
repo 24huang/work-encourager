@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -65,13 +65,17 @@ public static class MonthlyLedgerTests
         {
             form.Opacity = 0; form.Show(); form.Hide(); form.Show(); Application.DoEvents();
             DataGridView grid = (DataGridView)form.Controls.Find("LedgerRows", true)[0];
-            check(grid.ReadOnly && grid.Rows.Count == 30, "The actual ledger window displays a read-only calendar table");
+            DateTimePicker picker = (DateTimePicker)form.Controls.Find("LedgerMonth", true)[0];
+            DateTime current = DateTime.Today;
+            check(grid.ReadOnly && picker.Value.Date == WorkClock.MonthStart(current) && grid.Rows.Count == DateTime.DaysInMonth(current.Year, current.Month),
+                "The actual ledger window opens to a read-only table for the current month");
+            picker.Value = report.Month;
             grid.CurrentCell = grid.Rows[16].Cells[0];
             check(form.Controls.Find("LedgerDetails", true)[0].Text.Contains("计薪 0%"), "Selecting a ledger row displays its original leave record");
             using (Bitmap image = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(image, new Rectangle(0, 0, form.Width, form.Height)); image.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ledger-preview.png")); }
             form.ApplyPrivacy(true);
             check((string)grid.Rows[16].Cells[7].Value == "已隐藏" && !form.Controls.Find("LedgerSummary", true)[0].Text.Contains(".00"), "Privacy immediately masks an already-open ledger table and summary");
-            DateTimePicker picker = (DateTimePicker)form.Controls.Find("LedgerMonth", true)[0]; picker.Value = new DateTime(2026, 10, 1);
+            picker.Value = new DateTime(2026, 10, 1);
             check(grid.Rows.Count == 31 && form.Controls.Find("LedgerSummary", true)[0].Text.Contains("2026年10月"), "The month picker refreshes daily rows and summary");
             ((Button)form.Controls.Find("LedgerExport", true)[0]).PerformClick();
             check(form.Controls.Find("LedgerStatus", true)[0].Text.Contains("金额已隐藏"), "The real export action follows the current privacy setting");
